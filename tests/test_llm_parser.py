@@ -86,3 +86,55 @@ def test_two_failed_llm_attempts_use_regex_fallback_and_update_metrics() -> None
     assert metrics.discarded_count == 0
     assert metrics.fallback_count == 1
 
+
+def test_fallback_extracts_day_from_month_slash_day_and_bracketed_service_name() -> None:
+    result = parse_payment_text(
+        "[넷플릭스] 12/15 정기결제 13,500원 승인",
+        llm_call=lambda **kwargs: "unreachable",
+        api_key=None,
+        base_url="",
+        model="",
+    )
+
+    assert result.items == [{
+        "service_name": "넷플릭스",
+        "amount": 13500,
+        "payment_day": 15,
+    }]
+
+
+def test_fallback_extracts_day_from_day_only_and_monthly_day_formats() -> None:
+    for text, expected_day in [
+        ("25일 결제 8,000원", 25),
+        ("매월 3일 9,900원 결제", 3),
+        ("1/15 10,000원 결제", 15),
+    ]:
+        result = parse_payment_text(
+            text,
+            llm_call=lambda **kwargs: "unreachable",
+            api_key=None,
+            base_url="",
+            model="",
+        )
+
+        assert result.items[0]["service_name"] == "미분류"
+        assert result.items[0]["payment_day"] == expected_day
+        assert result.items[0]["amount"] > 0
+
+
+def test_fallback_keeps_item_for_missing_date_and_marks_confirmation_needed() -> None:
+    result = parse_payment_text(
+        "[넷플릭스] 정기결제 13,500원 승인",
+        llm_call=lambda **kwargs: "unreachable",
+        api_key=None,
+        base_url="",
+        model="",
+    )
+
+    assert result.items == [{
+        "service_name": "넷플릭스",
+        "amount": 13500,
+        "payment_day": None,
+        "needs_confirmation": True,
+    }]
+

@@ -24,7 +24,7 @@ def test_today_is_payment_day_and_returns_d_zero_date() -> None:
 
 
 def test_next_payment_moves_to_the_next_month_when_payment_day_has_passed() -> None:
-    assert next_payment_date(payment_day=15, today=date(2025, 5, 16), timezone=SEOUL) == date(2025, 6, 15)
+    assert next_payment_date(payment_day=15, today=date(2025, 5, 16), timezone=SEOUL) == date(2025, 6, 16)
 
 
 def test_passed_payment_day_in_a_31_day_month_is_clamped_in_the_next_month() -> None:

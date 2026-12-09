@@ -1,0 +1,88 @@
+from app.domain.llm_parser import ParseMetrics, parse_payment_text
+
+
+def test_non_json_response_is_retried_once_with_injected_fake_client() -> None:
+    responses = ["not json", '{"items": [{"service_name": "Netflix", "amount": 17000, "payment_day": 15, "cycle": "monthly"}]}']
+    calls = []
+
+    def fake_llm(prompt: str, *, base_url: str, model: str, api_key: str) -> str:
+        calls.append(prompt)
+        return responses.pop(0)
+
+    result = parse_payment_text(
+        "Netflix 결제 17,000원, 15일",
+        llm_call=fake_llm,
+        api_key="test-key",
+        base_url="https://example.invalid",
+        model="test-model",
+    )
+
+    assert len(calls) == 2
+    assert result.items[0]["service_name"] == "Netflix"
+
+
+def test_invalid_amount_date_and_cycle_items_are_discarded_and_counted() -> None:
+    def fake_llm(prompt: str, *, base_url: str, model: str, api_key: str) -> str:
+        return '{"items": [' \
+            '{"service_name": "A", "amount": 8888, "payment_day": 10, "cycle": "monthly"},' \
+            '{"service_name": "B", "amount": 1000, "payment_day": 10, "cycle": "monthly"},' \
+            '{"service_name": "C", "amount": 3000, "payment_day": 0, "cycle": "yearly"},' \
+            '{"service_name": "D", "amount": 4000, "payment_day": 32, "cycle": "monthly"},' \
+            '{"service_name": "E", "amount": 5000, "payment_day": 20, "cycle": "weekly"}' \
+            ']}'
+
+    result = parse_payment_text(
+        "A 9,999원, B 1,000원, C 3,000원, D 4,000원, E 5,000원",
+        llm_call=fake_llm,
+        api_key="test-key",
+        base_url="https://example.invalid",
+        model="test-model",
+    )
+
+    assert result.items == [
+        {"service_name": "B", "amount": 1000, "payment_day": 10, "cycle": "monthly"}
+    ]
+    assert result.metrics.discarded_count == 4
+
+
+def test_missing_key_uses_regex_fallback_without_calling_llm() -> None:
+    calls = []
+
+    def fake_llm(prompt: str, *, base_url: str, model: str, api_key: str) -> str:
+        calls.append(prompt)
+        return "{}"
+
+    result = parse_payment_text(
+        "2025년 5월 15일 17,000원 결제",
+        llm_call=fake_llm,
+        api_key=None,
+        base_url="https://example.invalid",
+        model="test-model",
+    )
+
+    assert calls == []
+    assert result.items == [{"service_name": "미분류", "amount": 17000, "payment_day": 15}]
+    assert result.metrics.fallback_count == 1
+
+
+def test_two_failed_llm_attempts_use_regex_fallback_and_update_metrics() -> None:
+    metrics = ParseMetrics()
+
+    def fake_llm(prompt: str, *, base_url: str, model: str, api_key: str) -> str:
+        raise RuntimeError("temporary failure")
+
+    result = parse_payment_text(
+        "2025년 6월 3일 8,500원 결제",
+        llm_call=fake_llm,
+        api_key="test-key",
+        base_url="https://example.invalid",
+        model="test-model",
+        metrics=metrics,
+    )
+
+    assert result.items == [{"service_name": "미분류", "amount": 8500, "payment_day": 3}]
+    assert metrics.call_count == 2
+    assert metrics.failure_count == 2
+    assert metrics.discarded_count == 0
+    assert metrics.fallback_count == 1
+

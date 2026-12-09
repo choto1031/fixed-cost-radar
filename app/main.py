@@ -33,7 +33,7 @@ class ParseRequest(BaseModel):
 class ExpenseInput(BaseModel):
     service_name: str = Field(min_length=1)
     amount: int
-    payment_day: int = Field(ge=1, le=31)
+    payment_day: int | None = Field(default=None, ge=1, le=31)
     cycle: str
 
 
@@ -109,6 +109,8 @@ def add_expense(item: ExpenseInput, user_id: int = Depends(current_user)) -> dic
         raise HTTPException(422, str(error))
     if item.cycle not in {"monthly", "yearly"}:
         raise HTTPException(422, "지원하지 않는 결제 주기입니다")
+    if item.payment_day is None:
+        raise HTTPException(422, "결제일을 입력해야 합니다")
     with connect() as connection:
         existing = [{"service_name": row["service_name"], "payment_date": row["payment_day"], "amount": row["amount"]} for row in connection.execute("SELECT service_name,payment_day,amount FROM expenses WHERE user_id=?", (user_id,))]
         if is_duplicate(existing, item.service_name, item.payment_day, item.amount):

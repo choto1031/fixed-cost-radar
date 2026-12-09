@@ -112,12 +112,18 @@ def _valid_item(item: object, source_amounts: set[int]) -> bool:
 def _regex_fallback(text: str, metrics: ParseMetrics) -> list[dict]:
     metrics.fallback_count += 1
     amount_match = re.search(r"([0-9][0-9,]*)\s*원", text)
-    day_match = re.search(r"(?:\d{4}\s*년\s*)?(?:\d{1,2}\s*월\s*)?(\d{1,2})\s*일", text)
-    if amount_match is None or day_match is None:
+    service_match = re.search(r"\[([^\]]+)\]", text)
+    day_match = re.search(r"\d{1,2}\s*/\s*(\d{1,2})", text)
+    if day_match is None:
+        day_match = re.search(r"(?:매월\s*)?(\d{1,2})\s*일", text)
+    if amount_match is None:
         return []
-    return [{
-        "service_name": "미분류",
+    item = {
+        "service_name": service_match.group(1).strip() if service_match else "미분류",
         "amount": int(amount_match.group(1).replace(",", "")),
-        "payment_day": int(day_match.group(1)),
-    }]
+        "payment_day": int(day_match.group(1)) if day_match else None,
+    }
+    if day_match is None:
+        item["needs_confirmation"] = True
+    return [item]
 

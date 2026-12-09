@@ -45,7 +45,7 @@ def chatkhu_call_from_env(
     request = {
         "model": model,
         "messages": [
-            {"role": "system", "content": "설명 없이 JSON 객체 하나만 출력하세요."},
+            {"role": "system", "content": '설명 없이 JSON 객체 하나만 출력하세요. 응답 형식은 {"items": [{"service_name": "서비스명", "amount": 1000, "payment_day": 1, "cycle": "monthly"}]} 입니다.'},
             {"role": "user", "content": prompt},
         ],
         "max_completion_tokens": 2000,
@@ -81,6 +81,13 @@ def _log_response_parse_failure(response: str) -> None:
         "ChatKHU response parse failure: response_length=%s response_prefix=%r",
         len(response),
         response[:80],
+    )
+
+
+def _log_zero_items(payload: dict) -> None:
+    logger.warning(
+        "ChatKHU response contained no valid items: top_level_keys=%s",
+        sorted(payload.keys()),
     )
 
 
@@ -141,16 +148,26 @@ def parse_payment_text(
         _log_response_parse_failure(response_text or "")
         return ParseResult(_regex_fallback(text, active_metrics), active_metrics)
 
+    if isinstance(payload.get("items"), list):
+        raw_items = payload["items"]
+    elif all(key in payload for key in ("service_name", "amount", "payment_day", "cycle")):
+        raw_items = [payload]
+    else:
+        raw_items = []
+
     valid_items = []
     source_amounts = {
         int(value.replace(",", ""))
         for value in re.findall(r"([0-9][0-9,]*)\s*원", text)
     }
-    for item in payload.get("items", []):
+    for item in raw_items:
         if not _valid_item(item, source_amounts):
             active_metrics.discarded_count += 1
             continue
         valid_items.append(item)
+    if not valid_items:
+        _log_zero_items(payload)
+        return ParseResult(_regex_fallback(text, active_metrics), active_metrics)
     return ParseResult(valid_items, active_metrics)
 
 

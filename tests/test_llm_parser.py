@@ -172,3 +172,47 @@ def test_chatkhu_call_reaches_fake_openai_with_environment_configuration(monkeyp
     assert captured["base_url"] == "https://factchat.example/v1"
     assert captured["model"] == "gpt-test"
 
+
+def test_llm_parser_extracts_json_object_from_code_block_and_surrounding_text() -> None:
+    def fake_llm(prompt: str, *, base_url: str, model: str, api_key: str) -> str:
+        return '결제 내역을 확인했습니다.\n```json\n{"items": [{"service_name": "Netflix", "amount": 17000, "payment_day": 15, "cycle": "monthly"}]}\n```\n추가 설명입니다.'
+
+    result = parse_payment_text(
+        "Netflix 17,000원 15일",
+        llm_call=fake_llm,
+        api_key="test-key",
+        base_url="https://example.invalid",
+        model="test-model",
+    )
+
+    assert result.items == [{
+        "service_name": "Netflix",
+        "amount": 17000,
+        "payment_day": 15,
+        "cycle": "monthly",
+    }]
+
+
+def test_empty_llm_response_is_retried_once_then_uses_fallback() -> None:
+    calls = []
+
+    def fake_llm(prompt: str, *, base_url: str, model: str, api_key: str) -> str:
+        calls.append(prompt)
+        return ""
+
+    result = parse_payment_text(
+        "[Netflix] 15일 17,000원 결제",
+        llm_call=fake_llm,
+        api_key="test-key",
+        base_url="https://example.invalid",
+        model="test-model",
+    )
+
+    assert len(calls) == 2
+    assert result.items == [{
+        "service_name": "Netflix",
+        "amount": 17000,
+        "payment_day": 15,
+    }]
+    assert result.metrics.fallback_count == 1
+

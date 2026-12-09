@@ -1,2 +1,6 @@
-"""Input validation rules will be added in a later implementation step."""
+"""Input validation rules."""
+
+
+def validate_amount(amount: object) -> int:
+    raise NotImplementedError
 

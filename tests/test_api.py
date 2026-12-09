@@ -59,3 +59,24 @@ def test_signup_login_parse_flow_uses_bearer_token_without_network(tmp_path, mon
     )
     assert response.status_code == 200
     assert response.json()["items"][0]["service_name"] == "Music"
+
+
+def test_registering_changed_price_replaces_existing_service_instead_of_duplicating(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "price-change.db"))
+    monkeypatch.delenv("FACTCHAT_API_KEY", raising=False)
+    main.sessions.clear()
+    main.init_db()
+    client = TestClient(main.app)
+    signup = client.post("/api/auth/signup", json={"email": "price@example.com", "password": "password1"})
+    headers = {"Authorization": f"Bearer {signup.json()['token']}"}
+
+    first = {"service_name": "넷플릭스", "amount": 13500, "payment_day": 15, "cycle": "monthly"}
+    changed = {"service_name": " Netflix ", "amount": 17000, "payment_day": 15, "cycle": "monthly"}
+    assert client.post("/api/expenses", headers=headers, json=first).status_code == 200
+    changed_response = client.post("/api/expenses", headers=headers, json=changed)
+
+    assert changed_response.status_code == 200
+    dashboard = client.get("/api/dashboard", headers=headers).json()
+    assert len(dashboard["expenses"]) == 1
+    assert dashboard["expenses"][0]["amount"] == 17000
+    assert dashboard["month_total"] == 17000

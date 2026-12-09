@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.domain.calculation import current_month_total
 from app.domain.dates import next_payment_date
-from app.domain.duplicates import is_duplicate
+from app.domain.duplicates import is_duplicate, normalize_service_name
 from app.domain.llm_parser import ParseMetrics, chatkhu_call_from_env, parse_payment_text
 from app.domain.validation import validate_amount
 from app.storage import connect, hash_password, init_db, verify_password
@@ -115,11 +115,19 @@ def add_expense(item: ExpenseInput, user_id: int = Depends(current_user)) -> dic
         existing = [{"service_name": row["service_name"], "payment_date": row["payment_day"], "amount": row["amount"]} for row in connection.execute("SELECT service_name,payment_day,amount FROM expenses WHERE user_id=?", (user_id,))]
         if is_duplicate(existing, item.service_name, item.payment_day, item.amount):
             raise HTTPException(409, "중복 결제 항목입니다")
-        same = next((row for row in existing if row["service_name"].strip().casefold() == item.service_name.strip().casefold()), None)
-        cursor = connection.execute("INSERT INTO expenses(user_id,service_name,amount,payment_day,cycle) VALUES(?,?,?,?,?)", (user_id, item.service_name.strip(), item.amount, item.payment_day, item.cycle))
+        normalized_service = normalize_service_name(item.service_name)
+        same = next((row for row in existing if normalize_service_name(row["service_name"]) == normalized_service), None)
         if same and same["amount"] != item.amount:
-            connection.execute("INSERT INTO price_history(expense_id,previous_amount) VALUES(?,?)", (cursor.lastrowid, same["amount"]))
-    return {"id": cursor.lastrowid, "price_changed": bool(same and same["amount"] != item.amount)}
+            existing_row = connection.execute("SELECT id FROM expenses WHERE user_id=?", (user_id,)).fetchone()
+            for candidate in connection.execute("SELECT id,service_name FROM expenses WHERE user_id=?", (user_id,)):
+                if normalize_service_name(candidate["service_name"]) == normalized_service:
+                    existing_row = candidate
+                    break
+            connection.execute("UPDATE expenses SET service_name=?,amount=?,payment_day=?,cycle=? WHERE id=? AND user_id=?", (item.service_name.strip(), item.amount, item.payment_day, item.cycle, existing_row["id"], user_id))
+            connection.execute("INSERT INTO price_history(expense_id,previous_amount) VALUES(?,?)", (existing_row["id"], same["amount"]))
+            return {"id": existing_row["id"], "price_changed": True, "previous_amount": same["amount"], "current_amount": item.amount}
+        cursor = connection.execute("INSERT INTO expenses(user_id,service_name,amount,payment_day,cycle) VALUES(?,?,?,?,?)", (user_id, item.service_name.strip(), item.amount, item.payment_day, item.cycle))
+    return {"id": cursor.lastrowid, "price_changed": False}
 
 
 @app.get("/api/dashboard")
@@ -128,12 +136,15 @@ def dashboard(user_id: int = Depends(current_user)) -> dict:
     with connect() as connection:
         rows = [dict(row) for row in connection.execute("SELECT * FROM expenses WHERE user_id=?", (user_id,))]
         stats = dict(connection.execute("SELECT call_count,failure_count,discarded_count,fallback_count FROM llm_stats WHERE user_id=?", (user_id,)).fetchone())
-        history_ids = {row["expense_id"] for row in connection.execute("SELECT expense_id FROM price_history")}
+        history = {}
+        for history_row in connection.execute("SELECT expense_id,previous_amount FROM price_history ORDER BY id"):
+            history[history_row["expense_id"]] = history_row["previous_amount"]
     total = current_month_total([{"amount": row["amount"], "cycle": "annual" if row["cycle"] == "yearly" else row["cycle"], "payment_date": date(today.year, today.month, 1)} for row in rows], today)
     result = []
     for row in rows:
         next_date = next_payment_date(row["payment_day"], today, ZoneInfo("Asia/Seoul"))
         days = (next_date - today).days
-        result.append({"id": row["id"], "service_name": row["service_name"], "amount": row["amount"], "cycle": row["cycle"], "next_payment_date": next_date.isoformat(), "dday": f"D-{days}", "price_changed": row["id"] in history_ids})
+        previous_amount = history.get(row["id"])
+        result.append({"id": row["id"], "service_name": row["service_name"], "amount": row["amount"], "cycle": row["cycle"], "next_payment_date": next_date.isoformat(), "dday": f"D-{days}", "price_changed": previous_amount is not None, "previous_amount": previous_amount, "price_change_label": f"가격 변경 {previous_amount:,}원 → {row['amount']:,}원" if previous_amount is not None else None})
     result.sort(key=lambda row: (int(row["dday"][2:]), row["next_payment_date"]))
     return {"month_total": total, "expenses": result, "llm_stats": stats}

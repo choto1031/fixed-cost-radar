@@ -216,3 +216,54 @@ def test_empty_llm_response_is_retried_once_then_uses_fallback() -> None:
     }]
     assert result.metrics.fallback_count == 1
 
+
+def test_single_payment_object_is_normalized_to_one_item_list() -> None:
+    def fake_llm(prompt: str, *, base_url: str, model: str, api_key: str) -> str:
+        return '{"service_name": "Netflix", "amount": 17000, "payment_day": 15, "cycle": "monthly"}'
+
+    result = parse_payment_text(
+        "Netflix 17,000원 15일",
+        llm_call=fake_llm,
+        api_key="test-key",
+        base_url="https://example.invalid",
+        model="test-model",
+    )
+
+    assert result.items == [{
+        "service_name": "Netflix",
+        "amount": 17000,
+        "payment_day": 15,
+        "cycle": "monthly",
+    }]
+
+
+def test_empty_or_fully_invalid_items_fall_back_instead_of_returning_empty() -> None:
+    responses = [
+        '{"items": []}',
+        '{"items": [{"service_name": "Netflix", "amount": 999, "payment_day": 99, "cycle": "weekly"}]}',
+    ]
+
+    def fake_llm(prompt: str, *, base_url: str, model: str, api_key: str) -> str:
+        return responses.pop(0)
+
+    empty_result = parse_payment_text(
+        "[Netflix] 15일 17,000원 결제",
+        llm_call=fake_llm,
+        api_key="test-key",
+        base_url="https://example.invalid",
+        model="test-model",
+    )
+    invalid_result = parse_payment_text(
+        "[Netflix] 15일 17,000원 결제",
+        llm_call=fake_llm,
+        api_key="test-key",
+        base_url="https://example.invalid",
+        model="test-model",
+    )
+
+    expected = [{"service_name": "Netflix", "amount": 17000, "payment_day": 15}]
+    assert empty_result.items == expected
+    assert empty_result.metrics.fallback_count == 1
+    assert invalid_result.items == expected
+    assert invalid_result.metrics.fallback_count == 1
+

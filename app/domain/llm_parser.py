@@ -42,7 +42,14 @@ def chatkhu_call_from_env(
         raise RuntimeError("ChatKHU configuration is incomplete")
 
     client = OpenAI(api_key=api_key, base_url=base_url)
-    request = {"model": model, "messages": [{"role": "user", "content": prompt}]}
+    request = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": "설명 없이 JSON 객체 하나만 출력하세요."},
+            {"role": "user", "content": prompt},
+        ],
+        "max_completion_tokens": 2000,
+    }
     try:
         response = client.chat.completions.create(**request, response_format={"type": "json_object"})
     except Exception as error:
@@ -69,6 +76,28 @@ def _log_llm_error(error: Exception, context: str) -> None:
     )
 
 
+def _log_response_parse_failure(response: str) -> None:
+    logger.warning(
+        "ChatKHU response parse failure: response_length=%s response_prefix=%r",
+        len(response),
+        response[:80],
+    )
+
+
+def _extract_json_object(response: str) -> dict | None:
+    decoder = json.JSONDecoder()
+    for index, character in enumerate(response):
+        if character != "{":
+            continue
+        try:
+            value, _ = decoder.raw_decode(response[index:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            return value
+    return None
+
+
 def parse_payment_text(
     text: str,
     *,
@@ -84,6 +113,7 @@ def parse_payment_text(
         return ParseResult(_regex_fallback(text, active_metrics), active_metrics)
 
     response_text: str | None = None
+    payload: dict | None = None
     for _ in range(2):
         active_metrics.call_count += 1
         try:
@@ -93,19 +123,22 @@ def parse_payment_text(
                 model=model,
                 api_key=api_key,
             )
-            json.loads(response_text)
+            payload = _extract_json_object(response_text)
+            if payload is None:
+                _log_response_parse_failure(response_text)
+                raise json.JSONDecodeError("No JSON object found", response_text, 0)
             break
         except Exception as error:
             active_metrics.failure_count += 1
             _log_llm_error(error, f"parse attempt {active_metrics.call_count} failed")
             response_text = None
+            payload = None
 
     if response_text is None:
         return ParseResult(_regex_fallback(text, active_metrics), active_metrics)
 
-    try:
-        payload = json.loads(response_text)
-    except json.JSONDecodeError:
+    if payload is None:
+        _log_response_parse_failure(response_text or "")
         return ParseResult(_regex_fallback(text, active_metrics), active_metrics)
 
     valid_items = []

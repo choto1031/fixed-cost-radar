@@ -3,5 +3,6 @@ uvicorn[standard]
 pytest
 httpx
 openai
+python-multipart
 
 tzdata

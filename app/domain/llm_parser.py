@@ -2,9 +2,13 @@
 
 from dataclasses import dataclass
 import json
+import logging
 import os
 import re
 from typing import Callable
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -21,23 +25,48 @@ class ParseResult:
     metrics: ParseMetrics
 
 
-def chatkhu_call_from_env(prompt: str) -> str:
+def chatkhu_call_from_env(
+    prompt: str,
+    *,
+    base_url: str | None = None,
+    model: str | None = None,
+    api_key: str | None = None,
+) -> str:
     """Call the OpenAI-compatible ChatKHU endpoint using environment settings."""
     from openai import OpenAI
 
-    api_key = os.getenv("FACTCHAT_API_KEY")
-    base_url = os.getenv("FACTCHAT_BASE_URL")
-    model = os.getenv("FACTCHAT_MODEL")
+    api_key = api_key or os.getenv("FACTCHAT_API_KEY")
+    base_url = base_url or os.getenv("FACTCHAT_BASE_URL")
+    model = model or os.getenv("FACTCHAT_MODEL")
     if not api_key or not base_url or not model:
         raise RuntimeError("ChatKHU configuration is incomplete")
 
     client = OpenAI(api_key=api_key, base_url=base_url)
-    response = client.chat.completions.create(
-        model=model,
-        messages=[{"role": "user", "content": prompt}],
-        response_format={"type": "json_object"},
-    )
+    request = {"model": model, "messages": [{"role": "user", "content": prompt}]}
+    try:
+        response = client.chat.completions.create(**request, response_format={"type": "json_object"})
+    except Exception as error:
+        _log_llm_error(error, "JSON response format request failed")
+        try:
+            response = client.chat.completions.create(**request)
+        except Exception as retry_error:
+            _log_llm_error(retry_error, "request without response format failed")
+            raise
     return response.choices[0].message.content or ""
+
+
+def _log_llm_error(error: Exception, context: str) -> None:
+    status_code = getattr(error, "status_code", None)
+    message = str(error)
+    if len(message) > 500:
+        message = message[:500] + "..."
+    logger.warning(
+        "ChatKHU LLM failure: context=%s exception=%s status_code=%s message=%s",
+        context,
+        type(error).__name__,
+        status_code if status_code is not None else "unknown",
+        message,
+    )
 
 
 def parse_payment_text(
@@ -66,8 +95,9 @@ def parse_payment_text(
             )
             json.loads(response_text)
             break
-        except (Exception, json.JSONDecodeError):
+        except Exception as error:
             active_metrics.failure_count += 1
+            _log_llm_error(error, f"parse attempt {active_metrics.call_count} failed")
             response_text = None
 
     if response_text is None:

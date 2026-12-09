@@ -1,4 +1,4 @@
-from app.domain.llm_parser import ParseMetrics, parse_payment_text
+from app.domain.llm_parser import ParseMetrics, chatkhu_call_from_env, parse_payment_text
 
 
 def test_non_json_response_is_retried_once_with_injected_fake_client() -> None:
@@ -137,4 +137,38 @@ def test_fallback_keeps_item_for_missing_date_and_marks_confirmation_needed() ->
         "payment_day": None,
         "needs_confirmation": True,
     }]
+
+
+def test_chatkhu_call_reaches_fake_openai_with_environment_configuration(monkeypatch) -> None:
+    monkeypatch.setenv("FACTCHAT_API_KEY", "env-key")
+    monkeypatch.setenv("FACTCHAT_BASE_URL", "https://factchat.example/v1")
+    monkeypatch.setenv("FACTCHAT_MODEL", "gpt-test")
+    captured = {}
+
+    class FakeCompletions:
+        def create(self, **kwargs):
+            captured.update(kwargs)
+            return type("Response", (), {"choices": [type("Choice", (), {"message": type("Message", (), {"content": "{}"})()})()]})()
+
+    class FakeOpenAI:
+        def __init__(self, *, api_key, base_url):
+            captured["api_key"] = api_key
+            captured["base_url"] = base_url
+            self.chat = type("Chat", (), {"completions": FakeCompletions()})()
+
+    import openai
+    monkeypatch.setattr(openai, "OpenAI", FakeOpenAI)
+
+    result = parse_payment_text(
+        "테스트 결제",
+        llm_call=chatkhu_call_from_env,
+        api_key="env-key",
+        base_url="",
+        model="",
+    )
+
+    assert result.items == []
+    assert captured["api_key"] == "env-key"
+    assert captured["base_url"] == "https://factchat.example/v1"
+    assert captured["model"] == "gpt-test"
 
